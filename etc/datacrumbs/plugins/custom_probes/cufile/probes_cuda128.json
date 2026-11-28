@@ -13,7 +13,9 @@
             "batchentry",
             "pwrite",
             "cuFileBatchIOGetStatus",
-            "batchdone"
+            "batchdone",
+            "cuFileBufRegister",
+            "cuFileBufDeregister"
         ]
     }
 ]

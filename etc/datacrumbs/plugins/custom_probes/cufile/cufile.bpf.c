@@ -36,7 +36,7 @@ DATACRUMBS_MAP(cufile_reap_map, u64, struct cufile_reap_t);
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
 static inline __attribute__((always_inline)) int cufile_entry(struct pt_regs* ctx, u64 event_id,
                                                               u64 size, u64 offset, u64 count,
-                                                              int has_args) {
+                                                              int has_args, u64 buf) {
   struct fn_key_t key = {};
   key.event_id = event_id;
   u64 start_ts;
@@ -52,6 +52,7 @@ static inline __attribute__((always_inline)) int cufile_entry(struct pt_regs* ct
     a.size = size;
     a.offset = offset;
     a.count = count;
+    a.buf = buf;
     bpf_map_update_elem(&cufile_args_map, &key, &a, BPF_ANY);
   }
   return 0;
@@ -59,7 +60,7 @@ static inline __attribute__((always_inline)) int cufile_entry(struct pt_regs* ct
 #else
 static inline __attribute__((always_inline)) int cufile_entry(struct pt_regs* ctx, u64 event_id,
                                                               u64 size, u64 offset, u64 count,
-                                                              int has_args) {
+                                                              int has_args, u64 buf) {
   return 0;
 }
 #endif
@@ -88,11 +89,13 @@ static inline __attribute__((always_inline)) int cufile_exit(struct pt_regs* ctx
   event->size = 0;
   event->offset = 0;
   event->count = 0;
+  event->buf = 0;
   struct cufile_args_t* a = bpf_map_lookup_elem(&cufile_args_map, &key);
   if (a != 0) {
     event->size = a->size;
     event->offset = a->offset;
     event->count = a->count;
+    event->buf = a->buf;
     bpf_map_delete_elem(&cufile_args_map, &key);
   }
   DATACRUMBS_EVENT_SUBMIT(event, key.id, event_id);
@@ -135,6 +138,7 @@ static inline __attribute__((always_inline)) int batch_emit(struct pt_regs* ctx,
     event->ts = corr; event->dur = 0;
     event->corr_id = corr;
     event->size = sz; event->offset = off; event->count = ck;  /* cookie identifies this entry */
+    event->buf = 0;
     DATACRUMBS_EVENT_SUBMIT(event, key.id, event_id);
   }
   return 0;
@@ -145,17 +149,18 @@ static inline __attribute__((always_inline)) int batch_emit(struct pt_regs* ctx,
 #endif
 
 /* ===== explicit, signature-aware SEC programs per cuFile function =====
- * cuFileRead/Write(fh, bufPtr_base, size, file_offset, bufPtr_offset): size=arg3, offset=arg4. */
+ * cuFileRead/Write(fh, bufPtr_base, size, file_offset, bufPtr_offset): size=arg3, offset=arg4;
+ * the data lands at bufPtr_base + bufPtr_offset. */
 SEC("uprobe/" CUFILE_LIB ":cuFileRead")
-int BPF_UPROBE(cuFileRead_entry, void* fh, void* buf, u64 size, u64 file_offset) {
-  return cufile_entry(ctx, CUFILE_EVENT_ID_START + 0, size, file_offset, 0, 1);
+int BPF_UPROBE(cuFileRead_entry, void* fh, void* buf, u64 size, u64 file_offset, u64 buf_off) {
+  return cufile_entry(ctx, CUFILE_EVENT_ID_START + 0, size, file_offset, 0, 1, (u64)buf + buf_off);
 }
 SEC("uretprobe/" CUFILE_LIB ":cuFileRead")
 int BPF_URETPROBE(cuFileRead_exit) { return cufile_exit(ctx, CUFILE_EVENT_ID_START + 0); }
 
 SEC("uprobe/" CUFILE_LIB ":cuFileWrite")
-int BPF_UPROBE(cuFileWrite_entry, void* fh, void* buf, u64 size, u64 file_offset) {
-  return cufile_entry(ctx, CUFILE_EVENT_ID_START + 1, size, file_offset, 0, 1);
+int BPF_UPROBE(cuFileWrite_entry, void* fh, void* buf, u64 size, u64 file_offset, u64 buf_off) {
+  return cufile_entry(ctx, CUFILE_EVENT_ID_START + 1, size, file_offset, 0, 1, (u64)buf + buf_off);
 }
 SEC("uretprobe/" CUFILE_LIB ":cuFileWrite")
 int BPF_URETPROBE(cuFileWrite_exit) { return cufile_exit(ctx, CUFILE_EVENT_ID_START + 1); }
@@ -166,7 +171,7 @@ int BPF_UPROBE(cuFileReadAsync_entry, void* fh, void* buf, u64* size_p, u64* fil
   u64 size = 0, off = 0;
   if (size_p) bpf_probe_read_user(&size, sizeof(size), size_p);
   if (file_offset_p) bpf_probe_read_user(&off, sizeof(off), file_offset_p);
-  return cufile_entry(ctx, CUFILE_EVENT_ID_START + 2, size, off, 0, 1);
+  return cufile_entry(ctx, CUFILE_EVENT_ID_START + 2, size, off, 0, 1, (u64)buf);
 }
 SEC("uretprobe/" CUFILE_LIB ":cuFileReadAsync")
 int BPF_URETPROBE(cuFileReadAsync_exit) { return cufile_exit(ctx, CUFILE_EVENT_ID_START + 2); }
@@ -186,7 +191,7 @@ int BPF_UPROBE(cuFileBatchIOSubmit_entry, void* batch, unsigned int nr, void* io
     total += sz;
     if (i == 0) bpf_probe_read_user(&off0, sizeof(off0), p + CUFILE_IOPARAMS_OFF_FILEOFFSET);
   }
-  cufile_entry(ctx, CUFILE_EVENT_ID_START + 3, total, off0, nr, 1);   /* batch-level: corr_id + aggregate */
+  cufile_entry(ctx, CUFILE_EVENT_ID_START + 3, total, off0, nr, 1, 0); /* batch-level: corr_id + aggregate */
   return batch_emit(ctx, iocbp, nr);                                  /* per-entry OP records for address */
 }
 SEC("uretprobe/" CUFILE_LIB ":cuFileBatchIOSubmit")
@@ -222,6 +227,7 @@ static inline __attribute__((always_inline)) int batch_done(struct pt_regs* ctx,
     event->ts = now; event->dur = 0;
     event->corr_id = 0;
     event->size = 0; event->offset = 0; event->count = ck;   /* cookie of the entry that completed */
+    event->buf = 0;
     DATACRUMBS_EVENT_SUBMIT(event, key.id, event_id);
   }
   return 0;
@@ -257,7 +263,7 @@ int BPF_URETPROBE(cuFileBatchIOGetStatus_exit) {
 
 SEC("uprobe/" CUFILE_LIB ":cuFileHandleRegister")
 int BPF_UPROBE(cuFileHandleRegister_entry) {
-  return cufile_entry(ctx, CUFILE_EVENT_ID_START + 4, 0, 0, 0, 0);
+  return cufile_entry(ctx, CUFILE_EVENT_ID_START + 4, 0, 0, 0, 0, 0);
 }
 SEC("uretprobe/" CUFILE_LIB ":cuFileHandleRegister")
 int BPF_URETPROBE(cuFileHandleRegister_exit) { return cufile_exit(ctx, CUFILE_EVENT_ID_START + 4); }
@@ -269,7 +275,7 @@ int BPF_URETPROBE(cuFileHandleRegister_exit) { return cufile_exit(ctx, CUFILE_EV
 #define LIBC_PATH "/usr/lib/x86_64-linux-gnu/libc.so.6"
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
 static inline __attribute__((always_inline)) int pread_entry(struct pt_regs* ctx, u64 event_id,
-                                                             u64 count, u64 offset) {
+                                                             u64 count, u64 offset, u64 buf) {
   struct fn_key_t key = {};
   key.event_id = event_id;
   u64 start_ts;
@@ -278,13 +284,13 @@ static inline __attribute__((always_inline)) int pread_entry(struct pt_regs* ctx
   fn.ts = bpf_ktime_get_ns();
   bpf_map_update_elem(&fn_pid_map, &key, &fn, BPF_ANY);
   struct cufile_args_t a = {};
-  a.size = count; a.offset = offset; a.count = 0;   // NB: no gdstrace_corr_begin -> POSIX carries no corr_id
+  a.size = count; a.offset = offset; a.count = 0; a.buf = buf;  // NB: no corr_id for POSIX
   bpf_map_update_elem(&cufile_args_map, &key, &a, BPF_ANY);
   return 0;
 }
 #else
 static inline __attribute__((always_inline)) int pread_entry(struct pt_regs* ctx, u64 event_id,
-                                                             u64 count, u64 offset) { return 0; }
+                                                             u64 count, u64 offset, u64 buf) { return 0; }
 #endif
 
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1) && defined(DATACRUMBS_MODE) && \
@@ -305,10 +311,10 @@ static inline __attribute__((always_inline)) int pread_exit(struct pt_regs* ctx,
   event->event_id = event_id;
   DATACRUMBS_COLLECT_TIME(event);
   event->corr_id = 0;  // POSIX: no cuFile correlation id
-  event->size = 0; event->offset = 0; event->count = 0;
+  event->size = 0; event->offset = 0; event->count = 0; event->buf = 0;
   struct cufile_args_t* a = bpf_map_lookup_elem(&cufile_args_map, &key);
   if (a != 0) {
-    event->size = a->size; event->offset = a->offset;
+    event->size = a->size; event->offset = a->offset; event->buf = a->buf;
     bpf_map_delete_elem(&cufile_args_map, &key);
   }
   DATACRUMBS_EVENT_SUBMIT(event, key.id, event_id);
@@ -321,7 +327,7 @@ static inline __attribute__((always_inline)) int pread_exit(struct pt_regs* ctx,
 /* pread(fd, buf, count, offset): count=arg3, offset=arg4. */
 SEC("uprobe/" LIBC_PATH ":pread")
 int BPF_UPROBE(pread_gds_entry, int fd, void* buf, u64 count, u64 offset) {
-  return pread_entry(ctx, CUFILE_EVENT_ID_START + 5, count, offset);
+  return pread_entry(ctx, CUFILE_EVENT_ID_START + 5, count, offset, (u64)buf);
 }
 SEC("uretprobe/" LIBC_PATH ":pread")
 int BPF_URETPROBE(pread_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 5); }
@@ -333,7 +339,27 @@ int BPF_URETPROBE(pread_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START
  * The entry/exit helpers are direction-agnostic, so they are reused as-is. libc pwrite64==pwrite. */
 SEC("uprobe/" LIBC_PATH ":pwrite")
 int BPF_UPROBE(pwrite_gds_entry, int fd, void* buf, u64 count, u64 offset) {
-  return pread_entry(ctx, CUFILE_EVENT_ID_START + 7, count, offset);
+  return pread_entry(ctx, CUFILE_EVENT_ID_START + 7, count, offset, (u64)buf);
 }
 SEC("uretprobe/" LIBC_PATH ":pwrite")
 int BPF_URETPROBE(pwrite_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 7); }
+
+/* ===== GPU buffer registration =====
+ * cuFileBufRegister(devPtr_base, length, flags) / cuFileBufDeregister(devPtr_base). cuFile stages a
+ * read into an unregistered buffer through its own internal buffers and copies it after, so the device
+ * data lands outside the application's buffer. Recording the registered ranges lets offline
+ * attribution tell a staged op from one that read straight into the application's memory. These calls
+ * are not I/O, so they register no corr_id (the pread helpers never do). */
+SEC("uprobe/" CUFILE_LIB ":cuFileBufRegister")
+int BPF_UPROBE(cuFileBufRegister_entry, void* dev_ptr, u64 length) {
+  return pread_entry(ctx, CUFILE_EVENT_ID_START + 10, length, 0, (u64)dev_ptr);
+}
+SEC("uretprobe/" CUFILE_LIB ":cuFileBufRegister")
+int BPF_URETPROBE(cuFileBufRegister_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 10); }
+
+SEC("uprobe/" CUFILE_LIB ":cuFileBufDeregister")
+int BPF_UPROBE(cuFileBufDeregister_entry, void* dev_ptr) {
+  return pread_entry(ctx, CUFILE_EVENT_ID_START + 11, 0, 0, (u64)dev_ptr);
+}
+SEC("uretprobe/" CUFILE_LIB ":cuFileBufDeregister")
+int BPF_URETPROBE(cuFileBufDeregister_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 11); }

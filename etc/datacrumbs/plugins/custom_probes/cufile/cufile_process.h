@@ -26,6 +26,9 @@ datacrumbs::EventWithId* get_data_4(void* data, uint64_t index) {
   if (base->count != 0) {
     args->emplace("count", base->count);  // batch: # of sub-ops in the submit
   }
+  if (base->buf != 0) {
+    args->emplace("buf", base->buf);  // buffer address: shows whether data landed in the app buffer
+  }
   if (base->corr_id != 0) {
     args->emplace("corr_id", base->corr_id);  // device ops carry the same id -> cross-layer attribution
   }
