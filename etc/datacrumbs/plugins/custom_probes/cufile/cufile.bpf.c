@@ -176,6 +176,18 @@ int BPF_UPROBE(cuFileReadAsync_entry, void* fh, void* buf, u64* size_p, u64* fil
 SEC("uretprobe/" CUFILE_LIB ":cuFileReadAsync")
 int BPF_URETPROBE(cuFileReadAsync_exit) { return cufile_exit(ctx, CUFILE_EVENT_ID_START + 2); }
 
+/* cuFileWriteAsync(fh, buf, size_t* size_p, off_t* file_offset_p, ...): the write-side mirror; the stream
+ * API both directions use (LMCache's GDS tier stores KV this way). Index 12 in probes*.json. */
+SEC("uprobe/" CUFILE_LIB ":cuFileWriteAsync")
+int BPF_UPROBE(cuFileWriteAsync_entry, void* fh, void* buf, u64* size_p, u64* file_offset_p) {
+  u64 size = 0, off = 0;
+  if (size_p) bpf_probe_read_user(&size, sizeof(size), size_p);
+  if (file_offset_p) bpf_probe_read_user(&off, sizeof(off), file_offset_p);
+  return cufile_entry(ctx, CUFILE_EVENT_ID_START + 12, size, off, 0, 1, (u64)buf);
+}
+SEC("uretprobe/" CUFILE_LIB ":cuFileWriteAsync")
+int BPF_URETPROBE(cuFileWriteAsync_exit) { return cufile_exit(ctx, CUFILE_EVENT_ID_START + 12); }
+
 /* cuFileBatchIOSubmit(batch, nr, CUfileIOParams_t* iocbp, flags): walk the array, sum per-op sizes,
  * record nr as count and the total requested bytes as size. */
 SEC("uprobe/" CUFILE_LIB ":cuFileBatchIOSubmit")

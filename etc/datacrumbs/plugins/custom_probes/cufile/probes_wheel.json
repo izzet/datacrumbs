@@ -15,7 +15,8 @@
             "cuFileBatchIOGetStatus",
             "batchdone",
             "cuFileBufRegister",
-            "cuFileBufDeregister"
+            "cuFileBufDeregister",
+            "cuFileWriteAsync"
         ]
     }
 ]
