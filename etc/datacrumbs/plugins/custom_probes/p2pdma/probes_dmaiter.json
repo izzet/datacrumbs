@@ -1,0 +1,9 @@
+[
+    {
+        "type": 1,
+        "name": "p2pdma",
+        "functions": [
+            "__pci_p2pdma_update_state"
+        ]
+    }
+]
