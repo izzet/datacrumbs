@@ -74,8 +74,11 @@ if [[ $? -ne 0 ]]; then
 	exit 1
 fi
 log "Running App: ${APP_CMD[*]}"
-job_launch "${APP_CMD[@]}"
-log "Finished App"
+# The app's exit status must not skip the server stop below: under `set -e` a non-zero exit (an app stopped with
+# SIGINT, a failing test) used to end this script here, leaving the server running and its trace unwritten.
+app_rc=0
+job_launch "${APP_CMD[@]}" || app_rc=$?
+log "Finished App (exit status $app_rc)"
 
 echo "Stopping DataCrumbs server via: $SERVER_STOP_BIN ${server_args[*]}"
 sudo "$SERVER_STOP_BIN" "${server_args[@]}"
@@ -83,3 +86,4 @@ if [[ $? -ne 0 ]]; then
 	echo "Error: Failed to stop DataCrumbs server"
 	exit 1
 fi
+exit "$app_rc"
