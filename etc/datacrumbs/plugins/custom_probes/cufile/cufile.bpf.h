@@ -15,6 +15,8 @@ struct cufile_event_t {
   unsigned long long offset;
   unsigned long long count;     /* batch: # of CUfileIOParams_t in the submit (0 otherwise) */
   unsigned long long corr_id;   /* correlation id (= this op's entry ts); device ops carry the same */
+  unsigned long long buf;       /* buffer address: cuFileRead/Write/ReadAsync base + offset; libc
+                                 * pread/pwrite buf; cuFileBufRegister/Deregister devPtr */
 };
 
 /* args captured at uprobe entry, carried to uretprobe exit (keyed by fn_key_t). */
@@ -22,6 +24,7 @@ struct cufile_args_t {
   unsigned long long size;
   unsigned long long offset;
   unsigned long long count;
+  unsigned long long buf;
 };
 
 #endif  // DATACRUMBS_CUSTOM_PROBES_CUFILE_CUFILE_BPF_H
