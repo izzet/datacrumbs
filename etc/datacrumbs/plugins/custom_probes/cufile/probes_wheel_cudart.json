@@ -1,0 +1,25 @@
+[
+    {
+        "type": 2,
+        "name": "cufile",
+        "binary_path": "/var/lib/gdsight/libcufile-wheel.so",
+        "functions": [
+            "cuFileRead",
+            "cuFileWrite",
+            "cuFileReadAsync",
+            "cuFileBatchIOSubmit",
+            "cuFileHandleRegister",
+            "pread",
+            "batchentry",
+            "pwrite",
+            "cuFileBatchIOGetStatus",
+            "batchdone",
+            "cuFileBufRegister",
+            "cuFileBufDeregister",
+            "cuFileWriteAsync",
+            "cudaMemcpy",
+            "cudaMemcpy2D",
+            "cudaMemcpyAsync"
+        ]
+    }
+]
