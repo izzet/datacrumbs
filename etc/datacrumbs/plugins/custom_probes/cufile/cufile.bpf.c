@@ -546,6 +546,65 @@ SEC("uretprobe/" CUDART_LIB ":cudaMemcpy2D")
 int BPF_URETPROBE(cudaMemcpy2D_exit) { return 0; }
 #endif
 
+/* cudaMemcpy2DAsync(dst, dpitch, src, spitch, width, height, kind, stream): like cudaMemcpy2D (height in r9,
+ * kind the 7th argument on the stack), plus the stream. Libraries and applications place staged chunks with it,
+ * so a copy tail after the reads is visible. Event id CUFILE_EVENT_ID_START + 22. */
+#if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
+SEC("uprobe/" CUDART_LIB ":cudaMemcpy2DAsync")
+int BPF_UPROBE(cudaMemcpy2DAsync_entry, void* dst, u64 dpitch, const void* src, u64 spitch, u64 width) {
+  u64 height = ctx->r9;
+  int kind = 0;
+  bpf_probe_read_user(&kind, sizeof(kind), (void*)(ctx->sp + 8));
+  struct fn_key_t key = {};
+  key.event_id = CUFILE_EVENT_ID_START + 22;
+  u64 start_ts;
+  if (!need_tracing(&key, &start_ts)) return 0;
+  struct fn_value_t fn = {};
+  fn.ts = bpf_ktime_get_ns();
+  bpf_map_update_elem(&fn_pid_map, &key, &fn, BPF_ANY);
+  struct cufile_args_t a = {};
+  a.size = width * height; a.offset = (u64)kind; a.count = height; a.buf = (u64)dst;
+  bpf_map_update_elem(&cufile_args_map, &key, &a, BPF_ANY);
+  return 0;
+}
+#else
+SEC("uprobe/" CUDART_LIB ":cudaMemcpy2DAsync")
+int BPF_UPROBE(cudaMemcpy2DAsync_entry) { return 0; }
+#endif
+#if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1) && defined(DATACRUMBS_MODE) && \
+    (DATACRUMBS_MODE == 1)
+SEC("uretprobe/" CUDART_LIB ":cudaMemcpy2DAsync")
+int BPF_URETPROBE(cudaMemcpy2DAsync_exit) {
+  u64 te = bpf_ktime_get_ns();
+  u64 event_id = CUFILE_EVENT_ID_START + 22;
+  struct fn_key_t key = {};
+  key.event_id = event_id;
+  u64 start_ts;
+  if (!need_tracing(&key, &start_ts)) return 0;
+  struct fn_value_t* fn = bpf_map_lookup_elem(&fn_pid_map, &key);
+  if (fn == 0) return 0;
+  DATACRUMBS_SKIP_SMALL_EVENTS(fn, te);
+  struct cufile_event_t* event;
+  DATACRUMBS_RB_RESERVE(output, struct cufile_event_t, event);
+  event->type = 4;
+  event->id = key.id;
+  event->event_id = event_id;
+  DATACRUMBS_COLLECT_TIME(event);
+  event->corr_id = 0;
+  event->size = 0; event->offset = 0; event->count = 0; event->buf = 0;
+  struct cufile_args_t* a = bpf_map_lookup_elem(&cufile_args_map, &key);
+  if (a != 0) {
+    event->size = a->size; event->offset = a->offset; event->count = a->count; event->buf = a->buf;
+    bpf_map_delete_elem(&cufile_args_map, &key);
+  }
+  DATACRUMBS_EVENT_SUBMIT(event, key.id, event_id);
+  return 0;
+}
+#else
+SEC("uretprobe/" CUDART_LIB ":cudaMemcpy2DAsync")
+int BPF_URETPROBE(cudaMemcpy2DAsync_exit) { return 0; }
+#endif
+
 /* cudaMemcpyAsync(dst, src, count, kind, stream) */
 SEC("uprobe/" CUDART_LIB ":cudaMemcpyAsync")
 int BPF_UPROBE(cudaMemcpyAsync_entry, void* dst, const void* src, u64 count, int kind) {

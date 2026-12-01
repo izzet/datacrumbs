@@ -25,7 +25,8 @@
             "libc_pwritev",
             "libc_pwritev2",
             "fread",
-            "fwrite"
+            "fwrite",
+            "cudaMemcpy2DAsync"
         ]
     }
 ]
