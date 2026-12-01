@@ -637,4 +637,33 @@ GDSIGHT_DRIVER_COPY(cuMemcpyDtoH_v2, 29, 2)
 GDSIGHT_DRIVER_COPY(cuMemcpyDtoHAsync_v2, 30, 2)
 GDSIGHT_DRIVER_COPY(cuMemcpyDtoD_v2, 31, 3)
 GDSIGHT_DRIVER_COPY(cuMemcpyDtoDAsync_v2, 32, 3)
+/* cuMemcpyBatchAsync(dsts, srcs, sizes, count, ...): one call carries count copies (KvikIO moves its small POSIX
+ * reads to the GPU this way). size = sum of sizes[] (first GDSIGHT_IOV_MAX entries), buffer = dsts[0], kind unknown
+ * (4). The _v2 form takes the same first four arguments. Event ids CUFILE_EVENT_ID_START + 33, 34. */
+static inline __attribute__((always_inline)) u64 gdsight_batch_total(const u64* sizes, u64 count) {
+  u64 total = 0;
+  for (int i = 0; i < GDSIGHT_IOV_MAX; i++) {
+    if ((u64)i >= count) break;
+    u64 v = 0;
+    if (bpf_probe_read_user(&v, sizeof(v), (const char*)sizes + i * sizeof(v)) != 0) break;
+    total += v;
+  }
+  return total;
+}
+SEC("uprobe/" CUDA_DRIVER_LIB ":cuMemcpyBatchAsync")
+int BPF_UPROBE(cuMemcpyBatchAsync_gds_entry, const u64* dsts, const u64* srcs, const u64* sizes, u64 count) {
+  u64 d0 = 0;
+  if (dsts) bpf_probe_read_user(&d0, sizeof(d0), dsts);
+  return pread_entry(ctx, CUFILE_EVENT_ID_START + 33, gdsight_batch_total(sizes, count), 4, d0);
+}
+SEC("uretprobe/" CUDA_DRIVER_LIB ":cuMemcpyBatchAsync")
+int BPF_URETPROBE(cuMemcpyBatchAsync_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 33); }
+SEC("uprobe/" CUDA_DRIVER_LIB ":cuMemcpyBatchAsync_v2")
+int BPF_UPROBE(cuMemcpyBatchAsync_v2_gds_entry, const u64* dsts, const u64* srcs, const u64* sizes, u64 count) {
+  u64 d0 = 0;
+  if (dsts) bpf_probe_read_user(&d0, sizeof(d0), dsts);
+  return pread_entry(ctx, CUFILE_EVENT_ID_START + 34, gdsight_batch_total(sizes, count), 4, d0);
+}
+SEC("uretprobe/" CUDA_DRIVER_LIB ":cuMemcpyBatchAsync_v2")
+int BPF_URETPROBE(cuMemcpyBatchAsync_v2_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 34); }
 #endif  /* GDSIGHT_CUDART_PROBES */

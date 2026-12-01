@@ -36,7 +36,9 @@
             "cuMemcpyDtoH_v2",
             "cuMemcpyDtoHAsync_v2",
             "cuMemcpyDtoD_v2",
-            "cuMemcpyDtoDAsync_v2"
+            "cuMemcpyDtoDAsync_v2",
+            "cuMemcpyBatchAsync",
+            "cuMemcpyBatchAsync_v2"
         ]
     }
 ]
