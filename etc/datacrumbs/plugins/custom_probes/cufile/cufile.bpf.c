@@ -385,6 +385,67 @@ int BPF_UPROBE(pwrite_gds_entry, int fd, void* buf, u64 count, u64 offset) {
 SEC("uretprobe/" LIBC_PATH ":pwrite")
 int BPF_URETPROBE(pwrite_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 7); }
 
+/* ===== Vector and STDIO data calls =====
+ * preadv/preadv2/pwritev/pwritev2(fd, iov, iovcnt, offset[, flags]) carry a file offset and an iovec array: the
+ * request size is the sum of iov_len (read here, first GDSIGHT_IOV_MAX entries) and the buffer is iov[0].base, so
+ * the address basis can attribute device commands to them exactly as for pread. An offset of -1 (preadv2: use
+ * the file position) is recorded as is. fread/fwrite(ptr, size, nmemb, FILE*) have no file offset at this layer;
+ * they are recorded with size*nmemb and offset 0, and the read()/write() calls they issue are in sys_io. */
+#define GDSIGHT_IOV_MAX 64
+struct gdsight_iovec_t { u64 base; u64 len; };
+static inline __attribute__((always_inline)) u64 gdsight_iov_total(const void* iov, int cnt, u64* first) {
+  u64 total = 0;
+  *first = 0;
+  for (int i = 0; i < GDSIGHT_IOV_MAX; i++) {
+    if (i >= cnt) break;
+    struct gdsight_iovec_t v = {};
+    if (bpf_probe_read_user(&v, sizeof(v), (const char*)iov + i * sizeof(v)) != 0) break;
+    if (i == 0) *first = v.base;
+    total += v.len;
+  }
+  return total;
+}
+SEC("uprobe/" LIBC_PATH ":preadv")
+int BPF_UPROBE(preadv_gds_entry, int fd, const void* iov, int iovcnt, u64 offset) {
+  u64 b; u64 n = gdsight_iov_total(iov, iovcnt, &b);
+  return pread_entry(ctx, CUFILE_EVENT_ID_START + 16, n, offset, b);
+}
+SEC("uretprobe/" LIBC_PATH ":preadv")
+int BPF_URETPROBE(preadv_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 16); }
+SEC("uprobe/" LIBC_PATH ":preadv2")
+int BPF_UPROBE(preadv2_gds_entry, int fd, const void* iov, int iovcnt, u64 offset) {
+  u64 b; u64 n = gdsight_iov_total(iov, iovcnt, &b);
+  return pread_entry(ctx, CUFILE_EVENT_ID_START + 17, n, offset, b);
+}
+SEC("uretprobe/" LIBC_PATH ":preadv2")
+int BPF_URETPROBE(preadv2_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 17); }
+SEC("uprobe/" LIBC_PATH ":pwritev")
+int BPF_UPROBE(pwritev_gds_entry, int fd, const void* iov, int iovcnt, u64 offset) {
+  u64 b; u64 n = gdsight_iov_total(iov, iovcnt, &b);
+  return pread_entry(ctx, CUFILE_EVENT_ID_START + 18, n, offset, b);
+}
+SEC("uretprobe/" LIBC_PATH ":pwritev")
+int BPF_URETPROBE(pwritev_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 18); }
+SEC("uprobe/" LIBC_PATH ":pwritev2")
+int BPF_UPROBE(pwritev2_gds_entry, int fd, const void* iov, int iovcnt, u64 offset) {
+  u64 b; u64 n = gdsight_iov_total(iov, iovcnt, &b);
+  return pread_entry(ctx, CUFILE_EVENT_ID_START + 19, n, offset, b);
+}
+SEC("uretprobe/" LIBC_PATH ":pwritev2")
+int BPF_URETPROBE(pwritev2_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 19); }
+SEC("uprobe/" LIBC_PATH ":fread")
+int BPF_UPROBE(fread_gds_entry, void* ptr, u64 size, u64 nmemb) {
+  return pread_entry(ctx, CUFILE_EVENT_ID_START + 20, size * nmemb, 0, (u64)ptr);
+}
+SEC("uretprobe/" LIBC_PATH ":fread")
+int BPF_URETPROBE(fread_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 20); }
+SEC("uprobe/" LIBC_PATH ":fwrite")
+int BPF_UPROBE(fwrite_gds_entry, const void* ptr, u64 size, u64 nmemb) {
+  return pread_entry(ctx, CUFILE_EVENT_ID_START + 21, size * nmemb, 0, (u64)ptr);
+}
+SEC("uretprobe/" LIBC_PATH ":fwrite")
+int BPF_URETPROBE(fwrite_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 21); }
+
 /* ===== GPU buffer registration =====
  * cuFileBufRegister(devPtr_base, length, flags) / cuFileBufDeregister(devPtr_base). cuFile stages a
  * read into an unregistered buffer through its own internal buffers and copies it after, so the device

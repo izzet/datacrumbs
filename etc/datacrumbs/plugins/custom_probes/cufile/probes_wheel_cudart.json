@@ -19,7 +19,13 @@
             "cuFileWriteAsync",
             "cudaMemcpy",
             "cudaMemcpy2D",
-            "cudaMemcpyAsync"
+            "cudaMemcpyAsync",
+            "libc_preadv",
+            "libc_preadv2",
+            "libc_pwritev",
+            "libc_pwritev2",
+            "fread",
+            "fwrite"
         ]
     }
 ]

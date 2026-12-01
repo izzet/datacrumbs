@@ -64,7 +64,7 @@ static inline __attribute__((always_inline)) int sysio_data_exit(struct pt_regs*
   if (fd_ptr != 0) {
     DBG_PRINTK("Found fd:%d, event_id:%llu\n", *fd_ptr, key.event_id);
     struct file_t file_key = {};
-    file_key.id = key.id;
+    file_key.id = key.id >> 32;  /* by process (TGID): threads share fds */
     file_key.fd = *fd_ptr;
     u32* fhash = bpf_map_lookup_elem(&fd_fname, &file_key);
     if (fhash != 0) {
@@ -93,7 +93,7 @@ static inline __attribute__((always_inline)) int sysio_data_exit(struct pt_regs*
   if (fn == 0) return 0;  // missed entry
   struct sysio_counter_key_t profile_key = {};
   profile_key.type = 2;
-  profile_key.id = key.id;
+  profile_key.id = key.id >> 32;  /* by process (TGID): threads share fds */
   profile_key.event_id = key.event_id;
   profile_key.time_interval = fn->ts / DATACRUMBS_TIME_INTERVAL_NS;
   profile_key.fhash = 0;  // Initialize fhash to empty
@@ -101,7 +101,7 @@ static inline __attribute__((always_inline)) int sysio_data_exit(struct pt_regs*
   if (fd_ptr != 0) {
     DBG_PRINTK("Found fd:%d, event_id:%llu\n", *fd_ptr, key.event_id);
     struct file_t file_key = {};
-    file_key.id = key.id;
+    file_key.id = key.id >> 32;  /* by process (TGID): threads share fds */
     file_key.fd = *fd_ptr;
     u32* fhash = bpf_map_lookup_elem(&fd_fname, &file_key);
     if (fhash != 0) {
@@ -173,7 +173,7 @@ static inline __attribute__((always_inline)) int sysio_metadata_exit(struct pt_r
   if (fd_ptr != 0) {
     DBG_PRINTK("Found fd:%d, event_id:%llu\n", *fd_ptr, key.event_id);
     struct file_t file_key = {};
-    file_key.id = key.id;
+    file_key.id = key.id >> 32;  /* by process (TGID): threads share fds */
     file_key.fd = *fd_ptr;
     u32* fhash = bpf_map_lookup_elem(&fd_fname, &file_key);
     if (fhash != 0) {
@@ -202,7 +202,7 @@ static inline __attribute__((always_inline)) int sysio_metadata_exit(struct pt_r
   if (fn == 0) return 0;  // missed entry
   struct sysio_counter_key_t profile_key = {};
   profile_key.type = 2;
-  profile_key.id = key.id;
+  profile_key.id = key.id >> 32;  /* by process (TGID): threads share fds */
   profile_key.event_id = key.event_id;
   profile_key.time_interval = fn->ts / DATACRUMBS_TIME_INTERVAL_NS;
   profile_key.fhash = 0;  // Initialize fhash to empty
@@ -210,7 +210,7 @@ static inline __attribute__((always_inline)) int sysio_metadata_exit(struct pt_r
   if (fd_ptr != 0) {
     DBG_PRINTK("Found fd:%d, event_id:%llu\n", *fd_ptr, key.event_id);
     struct file_t file_key = {};
-    file_key.id = key.id;
+    file_key.id = key.id >> 32;  /* by process (TGID): threads share fds */
     file_key.fd = *fd_ptr;
     u32* fhash = bpf_map_lookup_elem(&fd_fname, &file_key);
     if (fhash != 0) {
@@ -321,7 +321,7 @@ static inline __attribute__((always_inline)) int sysio_open_exit(struct pt_regs*
     struct file_t file_key = {};
     int fd = PT_REGS_RC(ctx);
     if (fd > 0) {
-      file_key.id = key.id;
+      file_key.id = key.id >> 32;  /* by process (TGID): threads share fds */
       file_key.fd = fd;
       DBG_PRINTK("Adding Found fd:%d, file:%u event_id:%llu\n", fd, *fhash, key.event_id);
       bpf_map_update_elem(&fd_fname, &file_key, fhash, BPF_ANY);
@@ -344,7 +344,7 @@ static inline __attribute__((always_inline)) int sysio_open_exit(struct pt_regs*
   if (fn == 0) return 0;  // missed entry
   struct sysio_counter_key_t profile_key = {};
   profile_key.type = 2;
-  profile_key.id = key.id;
+  profile_key.id = key.id >> 32;  /* by process (TGID): threads share fds */
   profile_key.event_id = key.event_id;
   profile_key.time_interval = fn->ts / DATACRUMBS_TIME_INTERVAL_NS;
   profile_key.fhash = 0;  // Initialize fhash to empty
@@ -354,7 +354,7 @@ static inline __attribute__((always_inline)) int sysio_open_exit(struct pt_regs*
     struct file_t file_key = {};
     int fd = PT_REGS_RC(ctx);
     if (fd > 0) {
-      file_key.id = key.id;
+      file_key.id = key.id >> 32;  /* by process (TGID): threads share fds */
       file_key.fd = fd;
       DBG_PRINTK("Adding Found fd:%d, file:%u event_id:%llu\n", fd, *fhash, key.event_id);
       bpf_map_update_elem(&fd_fname, &file_key, fhash, BPF_ANY);
