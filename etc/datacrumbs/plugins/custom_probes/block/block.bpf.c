@@ -12,8 +12,7 @@
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1) && defined(DATACRUMBS_MODE) && \
     (DATACRUMBS_MODE == 1)
 static inline __attribute__((always_inline)) int block_point(struct pt_regs* ctx, u64 event_id,
-                                                             u64 size, u64 sector, u64 op) {
-  u64 ts = bpf_ktime_get_ns();
+                                                             u64 size, u64 sector, u64 op, u64 ts) {
   struct fn_key_t key = {};
   key.event_id = event_id;
   u64 start_ts;
@@ -36,7 +35,7 @@ static inline __attribute__((always_inline)) int block_point(struct pt_regs* ctx
 }
 #else
 static inline __attribute__((always_inline)) int block_point(struct pt_regs* ctx, u64 event_id,
-                                                             u64 size, u64 sector, u64 op) {
+                                                             u64 size, u64 sector, u64 op, u64 ts) {
   return 0;
 }
 #endif
@@ -50,12 +49,13 @@ struct nvme_inflight_t { u64 ts; u64 id; u64 size; u64 sector; u64 op; };
 DATACRUMBS_MAP(nvme_inflight, u64, struct nvme_inflight_t);
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1) && defined(DATACRUMBS_MODE) && \
     (DATACRUMBS_MODE == 1)
-static inline __attribute__((always_inline)) void nvme_inflight_put(u64 req, u64 size, u64 sector, u64 op) {
+static inline __attribute__((always_inline)) void nvme_inflight_put(u64 req, u64 size, u64 sector, u64 op,
+                                                                   u64 ts) {
   struct fn_key_t key = {};
   u64 start_ts;
   if (!need_tracing(&key, &start_ts)) return;
   struct nvme_inflight_t v = {};
-  v.ts = bpf_ktime_get_ns(); v.id = key.id; v.size = size; v.sector = sector; v.op = op;
+  v.ts = ts; v.id = key.id; v.size = size; v.sector = sector; v.op = op;
   bpf_map_update_elem(&nvme_inflight, &req, &v, BPF_ANY);
 }
 static inline __attribute__((always_inline)) int nvme_complete(u64 req) {
@@ -80,7 +80,8 @@ static inline __attribute__((always_inline)) int nvme_complete(u64 req) {
   return 0;
 }
 #else
-static inline __attribute__((always_inline)) void nvme_inflight_put(u64 req, u64 size, u64 sector, u64 op) {}
+static inline __attribute__((always_inline)) void nvme_inflight_put(u64 req, u64 size, u64 sector, u64 op,
+                                                                   u64 ts) {}
 static inline __attribute__((always_inline)) int nvme_complete(u64 req) { return 0; }
 #endif
 SEC("kprobe/nvme_complete_rq")
@@ -101,7 +102,8 @@ int BPF_KPROBE(nvme_setup_cmd_entry, void* ns, struct request* req) {
   u32 cf = 0;
   bpf_core_read(&cf, sizeof(cf), &req->cmd_flags);
   u64 op = (u64)cf & GDS_REQ_OP_MASK;
-  int r = block_point(ctx, BLOCK_EVENT_ID_START + 0, size, sector, op);
-  nvme_inflight_put((u64)req, size, sector, op);
+  u64 ts = bpf_ktime_get_ns();  // one clock read: the issue event and its completion carry the same issue time
+  int r = block_point(ctx, BLOCK_EVENT_ID_START + 0, size, sector, op, ts);
+  nvme_inflight_put((u64)req, size, sector, op, ts);
   return r;
 }
