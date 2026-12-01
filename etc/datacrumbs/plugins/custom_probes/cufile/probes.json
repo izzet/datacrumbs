@@ -26,7 +26,17 @@
             "libc_pwritev2",
             "fread",
             "fwrite",
-            "cudaMemcpy2DAsync"
+            "cudaMemcpy2DAsync",
+            "cuMemcpy",
+            "cuMemcpyAsync",
+            "cuMemcpyAsync_ptsz",
+            "cuMemcpyHtoD_v2",
+            "cuMemcpyHtoDAsync_v2",
+            "cuMemcpyHtoDAsync_v2_ptsz",
+            "cuMemcpyDtoH_v2",
+            "cuMemcpyDtoHAsync_v2",
+            "cuMemcpyDtoD_v2",
+            "cuMemcpyDtoDAsync_v2"
         ]
     }
 ]

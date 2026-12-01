@@ -612,4 +612,29 @@ int BPF_UPROBE(cudaMemcpyAsync_entry, void* dst, const void* src, u64 count, int
 }
 SEC("uretprobe/" CUDART_LIB ":cudaMemcpyAsync")
 int BPF_URETPROBE(cudaMemcpyAsync_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 15); }
+/* CUDA driver API copies (same opt-in). Code that calls the driver directly is invisible to the runtime probes:
+ * CuPy links the runtime statically (no libcudart is mapped) and KvikIO copies with cuMemcpy*. Each records
+ * bytes, the copy kind as a cudaMemcpyKind (1 H2D, 2 D2H, 3 D2D, 4 unified/default) and the destination.
+ * A copy made through a dynamically linked runtime shows at both levels; analysis drops the driver event
+ * nested in a runtime copy on the same thread. Event ids CUFILE_EVENT_ID_START + 23 .. 32, in this order. */
+#ifndef CUDA_DRIVER_LIB
+#define CUDA_DRIVER_LIB "/usr/lib/x86_64-linux-gnu/libcuda.so.1"
+#endif
+#define GDSIGHT_DRIVER_COPY(fn, id, kind) \
+  SEC("uprobe/" CUDA_DRIVER_LIB ":" #fn) \
+  int BPF_UPROBE(fn##_gds_entry, u64 dst, u64 src, u64 bytes) { \
+    return pread_entry(ctx, CUFILE_EVENT_ID_START + (id), bytes, (kind), dst); \
+  } \
+  SEC("uretprobe/" CUDA_DRIVER_LIB ":" #fn) \
+  int BPF_URETPROBE(fn##_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + (id)); }
+GDSIGHT_DRIVER_COPY(cuMemcpy, 23, 4)
+GDSIGHT_DRIVER_COPY(cuMemcpyAsync, 24, 4)
+GDSIGHT_DRIVER_COPY(cuMemcpyAsync_ptsz, 25, 4)
+GDSIGHT_DRIVER_COPY(cuMemcpyHtoD_v2, 26, 1)
+GDSIGHT_DRIVER_COPY(cuMemcpyHtoDAsync_v2, 27, 1)
+GDSIGHT_DRIVER_COPY(cuMemcpyHtoDAsync_v2_ptsz, 28, 1)
+GDSIGHT_DRIVER_COPY(cuMemcpyDtoH_v2, 29, 2)
+GDSIGHT_DRIVER_COPY(cuMemcpyDtoHAsync_v2, 30, 2)
+GDSIGHT_DRIVER_COPY(cuMemcpyDtoD_v2, 31, 3)
+GDSIGHT_DRIVER_COPY(cuMemcpyDtoDAsync_v2, 32, 3)
 #endif  /* GDSIGHT_CUDART_PROBES */
