@@ -25,6 +25,15 @@ datacrumbs::EventWithId* get_data_2(void* data, uint64_t index) {
   if (base->size != 0) {
     args->emplace("size", base->size);
   }
+  if (base->has_offset) {
+    args->emplace("offset", base->offset);
+  }
+  if (base->buf != 0) {
+    args->emplace("buf", base->buf);
+  }
+  if (base->req != 0) {
+    args->emplace("req", base->req);
+  }
   auto event = new datacrumbs::EventWithId(NORMAL_EVENT, index, base->type, base->id,
                                            base->event_id, base->ts, base->dur, args);
   return event;

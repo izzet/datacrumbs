@@ -365,25 +365,9 @@ static inline __attribute__((always_inline)) int pread_exit(struct pt_regs* ctx,
 static inline __attribute__((always_inline)) int pread_exit(struct pt_regs* ctx, u64 event_id) { return 0; }
 #endif
 
-/* pread(fd, buf, count, offset): count=arg3, offset=arg4. */
-SEC("uprobe/" LIBC_PATH ":pread")
-int BPF_UPROBE(pread_gds_entry, int fd, void* buf, u64 count, u64 offset) {
-  return pread_entry(ctx, CUFILE_EVENT_ID_START + 5, count, offset, (u64)buf);
-}
-SEC("uretprobe/" LIBC_PATH ":pread")
-int BPF_URETPROBE(pread_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 5); }
-
-/* pwrite(fd, buf, count, offset): the write-side mirror. A library that routes sub-threshold WRITES
- * around cuFile (kvikio's POSIX shortcut) is invisible to the time basis for the same reason pread is,
- * and its misaligned writes additionally make the device read whole blocks. Capturing size+offset lets
- * the address basis attribute those read-modify-write commands to the exact pwrite that caused them.
- * The entry/exit helpers are direction-agnostic, so they are reused as-is. libc pwrite64==pwrite. */
-SEC("uprobe/" LIBC_PATH ":pwrite")
-int BPF_UPROBE(pwrite_gds_entry, int fd, void* buf, u64 count, u64 offset) {
-  return pread_entry(ctx, CUFILE_EVENT_ID_START + 7, count, offset, (u64)buf);
-}
-SEC("uretprobe/" LIBC_PATH ":pwrite")
-int BPF_URETPROBE(pwrite_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 7); }
+/* pread/pwrite (event ids 5, 7) and the vector and stdio calls (16-21) are recorded by the sys_io plugin,
+ * with offset, buffer and requested size, from the system call itself: every caller, one record per call.
+ * Their names stay in probes*.json so traces made before keep their event names. */
 
 /* ===== Vector and STDIO data calls =====
  * preadv/preadv2/pwritev/pwritev2(fd, iov, iovcnt, offset[, flags]) carry a file offset and an iovec array: the
@@ -393,7 +377,7 @@ int BPF_URETPROBE(pwrite_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_STAR
  * they are recorded with size*nmemb and offset 0, and the read()/write() calls they issue are in sys_io. */
 #define GDSIGHT_IOV_MAX 64
 struct gdsight_iovec_t { u64 base; u64 len; };
-static inline __attribute__((always_inline)) u64 gdsight_iov_total(const void* iov, int cnt, u64* first) {
+static inline __attribute__((always_inline, unused)) u64 gdsight_iov_total(const void* iov, int cnt, u64* first) {
   u64 total = 0;
   *first = 0;
   for (int i = 0; i < GDSIGHT_IOV_MAX; i++) {
@@ -405,46 +389,6 @@ static inline __attribute__((always_inline)) u64 gdsight_iov_total(const void* i
   }
   return total;
 }
-SEC("uprobe/" LIBC_PATH ":preadv")
-int BPF_UPROBE(preadv_gds_entry, int fd, const void* iov, int iovcnt, u64 offset) {
-  u64 b; u64 n = gdsight_iov_total(iov, iovcnt, &b);
-  return pread_entry(ctx, CUFILE_EVENT_ID_START + 16, n, offset, b);
-}
-SEC("uretprobe/" LIBC_PATH ":preadv")
-int BPF_URETPROBE(preadv_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 16); }
-SEC("uprobe/" LIBC_PATH ":preadv2")
-int BPF_UPROBE(preadv2_gds_entry, int fd, const void* iov, int iovcnt, u64 offset) {
-  u64 b; u64 n = gdsight_iov_total(iov, iovcnt, &b);
-  return pread_entry(ctx, CUFILE_EVENT_ID_START + 17, n, offset, b);
-}
-SEC("uretprobe/" LIBC_PATH ":preadv2")
-int BPF_URETPROBE(preadv2_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 17); }
-SEC("uprobe/" LIBC_PATH ":pwritev")
-int BPF_UPROBE(pwritev_gds_entry, int fd, const void* iov, int iovcnt, u64 offset) {
-  u64 b; u64 n = gdsight_iov_total(iov, iovcnt, &b);
-  return pread_entry(ctx, CUFILE_EVENT_ID_START + 18, n, offset, b);
-}
-SEC("uretprobe/" LIBC_PATH ":pwritev")
-int BPF_URETPROBE(pwritev_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 18); }
-SEC("uprobe/" LIBC_PATH ":pwritev2")
-int BPF_UPROBE(pwritev2_gds_entry, int fd, const void* iov, int iovcnt, u64 offset) {
-  u64 b; u64 n = gdsight_iov_total(iov, iovcnt, &b);
-  return pread_entry(ctx, CUFILE_EVENT_ID_START + 19, n, offset, b);
-}
-SEC("uretprobe/" LIBC_PATH ":pwritev2")
-int BPF_URETPROBE(pwritev2_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 19); }
-SEC("uprobe/" LIBC_PATH ":fread")
-int BPF_UPROBE(fread_gds_entry, void* ptr, u64 size, u64 nmemb) {
-  return pread_entry(ctx, CUFILE_EVENT_ID_START + 20, size * nmemb, 0, (u64)ptr);
-}
-SEC("uretprobe/" LIBC_PATH ":fread")
-int BPF_URETPROBE(fread_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 20); }
-SEC("uprobe/" LIBC_PATH ":fwrite")
-int BPF_UPROBE(fwrite_gds_entry, const void* ptr, u64 size, u64 nmemb) {
-  return pread_entry(ctx, CUFILE_EVENT_ID_START + 21, size * nmemb, 0, (u64)ptr);
-}
-SEC("uretprobe/" LIBC_PATH ":fwrite")
-int BPF_URETPROBE(fwrite_gds_exit) { return pread_exit(ctx, CUFILE_EVENT_ID_START + 21); }
 
 /* ===== GPU buffer registration =====
  * cuFileBufRegister(devPtr_base, length, flags) / cuFileBufDeregister(devPtr_base). cuFile stages a

@@ -11,6 +11,36 @@ DATACRUMBS_MAP(latest_fname, struct fn_key_t, u32);
 DATACRUMBS_MAP(fd_fname, struct file_t, u32);
 DATACRUMBS_MAP(latest_fd, struct fn_key_t, int);
 
+/* Entry arguments of a data call, carried to its exit: offset (when the call has one), buffer, requested bytes, and
+ * the element size for fread/fwrite (which return items, not bytes). Address-based attribution needs the offset;
+ * telling a read into GPU memory from one into host memory needs the buffer. */
+struct sysio_args_t {
+  u64 offset;
+  u64 buf;
+  u64 req;
+  u64 elem;
+  u32 has_offset;
+};
+DATACRUMBS_MAP(sysio_args, struct fn_key_t, struct sysio_args_t);
+#define SYSIO_IOV_MAX 64
+struct sysio_iovec_t {
+  u64 base;
+  u64 len;
+};
+/* Sum of iov_len over the first SYSIO_IOV_MAX entries; *first = the first iovec's base. */
+static inline __attribute__((always_inline)) u64 sysio_iov_total(u64 iov, u64 cnt, u64* first) {
+  u64 total = 0;
+  *first = 0;
+  for (int i = 0; i < SYSIO_IOV_MAX; i++) {
+    if ((u64)i >= cnt) break;
+    struct sysio_iovec_t v = {};
+    if (bpf_probe_read_user(&v, sizeof(v), (const void*)(iov + i * sizeof(v))) != 0) break;
+    if (i == 0) *first = v.base;
+    total += v.len;
+  }
+  return total;
+}
+
 #if defined(DATACRUMBS_MODE) && (DATACRUMBS_MODE == 2)
 DATACRUMBS_MAP(sysio_profile, struct sysio_counter_key_t, struct sysio_counter_value_t, 1024);
 #endif
@@ -37,6 +67,25 @@ static inline __attribute__((always_inline)) int sysio_fd_init(u64 event_id, int
 }
 #endif
 
+static inline __attribute__((always_inline)) int sysio_data_init(u64 event_id, int fd, u64 offset, u64 buf,
+                                                                 u64 req, u64 elem, u32 has_offset) {
+  sysio_fd_init(event_id, fd);
+#if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1) && defined(DATACRUMBS_MODE) && (DATACRUMBS_MODE == 1)
+  struct fn_key_t key = {};
+  key.event_id = event_id;
+  u64 start_ts;
+  if (!need_tracing(&key, &start_ts)) return 0;
+  struct sysio_args_t a = {};
+  a.offset = offset;
+  a.buf = buf;
+  a.req = req;
+  a.elem = elem;
+  a.has_offset = has_offset;
+  bpf_map_update_elem(&sysio_args, &key, &a, BPF_ANY);
+#endif
+  return 0;
+}
+
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
 #if defined(DATACRUMBS_MODE) && (DATACRUMBS_MODE == 1)
 static inline __attribute__((always_inline)) int sysio_data_exit(struct pt_regs* ctx,
@@ -60,6 +109,19 @@ static inline __attribute__((always_inline)) int sysio_data_exit(struct pt_regs*
   event->size = 0;
   event->fhash = 0;  // Initialize fhash to empty
   event->size += PT_REGS_RC(ctx);
+  event->offset = 0;
+  event->buf = 0;
+  event->req = 0;
+  event->has_offset = 0;
+  struct sysio_args_t* sa = bpf_map_lookup_elem(&sysio_args, &key);
+  if (sa != 0) {
+    event->offset = sa->offset;
+    event->buf = sa->buf;
+    event->req = sa->req;
+    event->has_offset = sa->has_offset;
+    if (sa->elem > 1 && (long long)event->size > 0) event->size *= sa->elem;  // fread/fwrite: items -> bytes
+    bpf_map_delete_elem(&sysio_args, &key);
+  }
   int* fd_ptr = bpf_map_lookup_elem(&latest_fd, &key);
   if (fd_ptr != 0) {
     DBG_PRINTK("Found fd:%d, event_id:%llu\n", *fd_ptr, key.event_id);
@@ -406,7 +468,7 @@ int BPF_KRETPROBE(openat_exit) {
 
 SEC("ksyscall/read")
 int BPF_KSYSCALL(read_entry, int fd, void* data, u64 count) {
-  return sysio_fd_init(USER_EVENT_ID_START + 1, fd);
+  return sysio_data_init(USER_EVENT_ID_START + 1, fd, 0, (u64)data, count, 1, 0);
 }
 SEC("kretsyscall/read")
 int BPF_KRETPROBE(read_exit) {
@@ -414,7 +476,7 @@ int BPF_KRETPROBE(read_exit) {
 }
 SEC("ksyscall/write")
 int BPF_KSYSCALL(write_entry, int fd, const void* data, u64 count) {
-  return sysio_fd_init(USER_EVENT_ID_START + 2, fd);
+  return sysio_data_init(USER_EVENT_ID_START + 2, fd, 0, (u64)data, count, 1, 0);
 }
 SEC("kretsyscall/write")
 int BPF_KRETPROBE(write_exit) {
@@ -478,7 +540,7 @@ int BPF_KRETPROBE(lseek_exit) {
 }
 SEC("ksyscall/pread64")
 int BPF_KSYSCALL(pread64_entry, int fd, void* buf, u64 count, u64 pos) {
-  return sysio_fd_init(USER_EVENT_ID_START + 10, fd);
+  return sysio_data_init(USER_EVENT_ID_START + 10, fd, pos, (u64)buf, count, 1, 1);
 }
 SEC("kretsyscall/pread64")
 int BPF_KRETPROBE(pread64_exit) {
@@ -486,16 +548,18 @@ int BPF_KRETPROBE(pread64_exit) {
 }
 
 SEC("ksyscall/preadv")
-int BPF_KSYSCALL(preadv_entry, int fd, u64 buf, u64 vlen, u64 pos_l, u64 pos_h) {
-  return sysio_fd_init(USER_EVENT_ID_START + 11, fd);
+int BPF_KSYSCALL(preadv_entry, int fd, u64 vec, u64 vlen, u64 pos_l, u64 pos_h) {
+  u64 b; u64 n = sysio_iov_total(vec, vlen, &b);
+  return sysio_data_init(USER_EVENT_ID_START + 11, fd, pos_l, b, n, 1, 1);
 }
 SEC("kretsyscall/preadv")
 int BPF_KRETPROBE(preadv_exit) {
   return sysio_data_exit(ctx, USER_EVENT_ID_START + 11);
 }
 SEC("ksyscall/preadv2")
-int BPF_KSYSCALL(preadv2_entry, int fd, u64 buf, u64 vlen, u64 pos_l, u64 pos_h, u64 flags) {
-  return sysio_fd_init(USER_EVENT_ID_START + 12, fd);
+int BPF_KSYSCALL(preadv2_entry, int fd, u64 vec, u64 vlen, u64 pos_l, u64 pos_h, u64 flags) {
+  u64 b; u64 n = sysio_iov_total(vec, vlen, &b);  /* offset -1: the file position */
+  return sysio_data_init(USER_EVENT_ID_START + 12, fd, pos_l, b, n, 1, pos_l != (u64)-1);
 }
 SEC("kretsyscall/preadv2")
 int BPF_KRETPROBE(preadv2_exit) {
@@ -503,23 +567,25 @@ int BPF_KRETPROBE(preadv2_exit) {
 }
 SEC("ksyscall/pwrite64")
 int BPF_KSYSCALL(pwrite64_entry, int fd, const void* data, u64 count, u64 pos) {
-  return sysio_fd_init(USER_EVENT_ID_START + 13, fd);
+  return sysio_data_init(USER_EVENT_ID_START + 13, fd, pos, (u64)data, count, 1, 1);
 }
 SEC("kretsyscall/pwrite64")
 int BPF_KRETPROBE(pwrite64_exit) {
   return sysio_data_exit(ctx, USER_EVENT_ID_START + 13);
 }
 SEC("ksyscall/pwritev")
-int BPF_KSYSCALL(pwritev_entry, int fd, u64 vec, u64 vlen) {
-  return sysio_fd_init(USER_EVENT_ID_START + 14, fd);
+int BPF_KSYSCALL(pwritev_entry, int fd, u64 vec, u64 vlen, u64 pos_l, u64 pos_h) {
+  u64 b; u64 n = sysio_iov_total(vec, vlen, &b);
+  return sysio_data_init(USER_EVENT_ID_START + 14, fd, pos_l, b, n, 1, 1);
 }
 SEC("kretsyscall/pwritev")
 int BPF_KRETPROBE(pwritev_exit) {
   return sysio_data_exit(ctx, USER_EVENT_ID_START + 14);
 }
 SEC("ksyscall/pwritev2")
-int BPF_KSYSCALL(pwritev2_entry, int fd, u64 buf, u64 vlen, u64 pos_l, u64 pos_h, u64 flags) {
-  return sysio_fd_init(USER_EVENT_ID_START + 15, fd);
+int BPF_KSYSCALL(pwritev2_entry, int fd, u64 vec, u64 vlen, u64 pos_l, u64 pos_h, u64 flags) {
+  u64 b; u64 n = sysio_iov_total(vec, vlen, &b);
+  return sysio_data_init(USER_EVENT_ID_START + 15, fd, pos_l, b, n, 1, pos_l != (u64)-1);
 }
 SEC("kretsyscall/pwritev2")
 int BPF_KRETPROBE(pwritev2_exit) {
@@ -535,7 +601,8 @@ int BPF_KRETPROBE(readahead_exit) {
 }
 SEC("ksyscall/readv")
 int BPF_KSYSCALL(readv_entry, int fd, u64 vec, u64 vlen) {
-  return sysio_fd_init(USER_EVENT_ID_START + 17, fd);
+  u64 b; u64 n = sysio_iov_total(vec, vlen, &b);
+  return sysio_data_init(USER_EVENT_ID_START + 17, fd, 0, b, n, 1, 0);
 }
 SEC("kretsyscall/readv")
 int BPF_KRETPROBE(readv_exit) {
@@ -543,7 +610,8 @@ int BPF_KRETPROBE(readv_exit) {
 }
 SEC("ksyscall/writev")
 int BPF_KSYSCALL(writev_entry, int fd, u64 vec, u64 vlen) {
-  return sysio_fd_init(USER_EVENT_ID_START + 18, fd);
+  u64 b; u64 n = sysio_iov_total(vec, vlen, &b);
+  return sysio_data_init(USER_EVENT_ID_START + 18, fd, 0, b, n, 1, 0);
 }
 SEC("kretsyscall/writev")
 int BPF_KRETPROBE(writev_exit) {
@@ -570,4 +638,30 @@ SEC("kretsyscall/openat2")
 int BPF_KRETPROBE(openat2_exit) {
   sysio_open_exit(ctx, USER_EVENT_ID_START + 20);
   return 0;
+}
+
+/* stdio: fread/fwrite are libc calls (uprobes), with the file from FILE->_fileno and the bytes as items returned x
+ * element size. No file offset at this layer (the FILE buffer hides it); the read()/write() they issue are above. */
+#define SYSIO_LIBC "/usr/lib/x86_64-linux-gnu/libc.so.6"
+#define SYSIO_FILE_FILENO 112 /* offsetof(FILE, _fileno), glibc x86_64 */
+static inline __attribute__((always_inline)) int sysio_file_fd(const void* stream) {
+  int fd = -1;
+  if (stream) bpf_probe_read_user(&fd, sizeof(fd), (const char*)stream + SYSIO_FILE_FILENO);
+  return fd;
+}
+SEC("uprobe/" SYSIO_LIBC ":fread")
+int BPF_UPROBE(fread_entry, void* ptr, u64 size, u64 nmemb, void* stream) {
+  return sysio_data_init(USER_EVENT_ID_START + 21, sysio_file_fd(stream), 0, (u64)ptr, size * nmemb, size, 0);
+}
+SEC("uretprobe/" SYSIO_LIBC ":fread")
+int BPF_URETPROBE(fread_exit) {
+  return sysio_data_exit(ctx, USER_EVENT_ID_START + 21);
+}
+SEC("uprobe/" SYSIO_LIBC ":fwrite")
+int BPF_UPROBE(fwrite_entry, const void* ptr, u64 size, u64 nmemb, void* stream) {
+  return sysio_data_init(USER_EVENT_ID_START + 22, sysio_file_fd(stream), 0, (u64)ptr, size * nmemb, size, 0);
+}
+SEC("uretprobe/" SYSIO_LIBC ":fwrite")
+int BPF_URETPROBE(fwrite_exit) {
+  return sysio_data_exit(ctx, USER_EVENT_ID_START + 22);
 }
