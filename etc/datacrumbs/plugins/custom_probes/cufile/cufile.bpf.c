@@ -113,6 +113,31 @@ static inline __attribute__((always_inline)) int cufile_exit(struct pt_regs* ctx
  * 'batchentry' event per iocbp[i] carrying its own offset/size and the shared batch corr_id. */
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1) && defined(DATACRUMBS_MODE) && \
     (DATACRUMBS_MODE == 1)
+struct batch_emit_ctx_t {
+  void* iocbp;
+  u64 corr;
+  u64 id;
+};
+static long batch_emit_cb(u32 i, void* data) {
+  struct batch_emit_ctx_t* c = data;
+  u64 event_id = CUFILE_EVENT_ID_START + 6;   /* 'batchentry' */
+  u64 sz = 0, off = 0, ck = 0;
+  char* p = (char*)c->iocbp + (u64)i * CUFILE_IOPARAMS_STRIDE;
+  bpf_probe_read_user(&sz, sizeof(sz), p + CUFILE_IOPARAMS_OFF_SIZE);
+  bpf_probe_read_user(&off, sizeof(off), p + CUFILE_IOPARAMS_OFF_FILEOFFSET);
+  bpf_probe_read_user(&ck, sizeof(ck), p + CUFILE_IOPARAMS_OFF_COOKIE);
+  struct cufile_event_t* event;
+  DATACRUMBS_RB_RESERVE(output, struct cufile_event_t, event);
+  event->type = 4;
+  event->id = c->id;
+  event->event_id = event_id;
+  event->ts = c->corr; event->dur = 0;
+  event->corr_id = c->corr;
+  event->size = sz; event->offset = off; event->count = ck;  /* cookie identifies this entry */
+  event->buf = 0;
+  DATACRUMBS_EVENT_SUBMIT(event, c->id, event_id);
+  return 0;
+}
 static inline __attribute__((always_inline)) int batch_emit(struct pt_regs* ctx, void* iocbp,
                                                             unsigned int nr) {
   u64 event_id = CUFILE_EVENT_ID_START + 6;   /* 'batchentry' */
@@ -121,26 +146,12 @@ static inline __attribute__((always_inline)) int batch_emit(struct pt_regs* ctx,
   u64 start_ts;
   if (!need_tracing(&key, &start_ts)) return 0;
   struct fn_value_t* fn = bpf_map_lookup_elem(&fn_pid_map, &key);
-  u64 corr = fn ? fn->ts : 0;
+  struct batch_emit_ctx_t c = {.iocbp = iocbp, .corr = fn ? fn->ts : 0, .id = key.id};
   unsigned int n = nr;
   if (n > CUFILE_BATCH_MAX) n = CUFILE_BATCH_MAX;
-  for (unsigned int i = 0; i < n; i++) {
-    u64 sz = 0, off = 0, ck = 0;
-    char* p = (char*)iocbp + (u64)i * CUFILE_IOPARAMS_STRIDE;
-    bpf_probe_read_user(&sz, sizeof(sz), p + CUFILE_IOPARAMS_OFF_SIZE);
-    bpf_probe_read_user(&off, sizeof(off), p + CUFILE_IOPARAMS_OFF_FILEOFFSET);
-    bpf_probe_read_user(&ck, sizeof(ck), p + CUFILE_IOPARAMS_OFF_COOKIE);
-    struct cufile_event_t* event;
-    DATACRUMBS_RB_RESERVE(output, struct cufile_event_t, event);
-    event->type = 4;
-    event->id = key.id;
-    event->event_id = event_id;
-    event->ts = corr; event->dur = 0;
-    event->corr_id = corr;
-    event->size = sz; event->offset = off; event->count = ck;  /* cookie identifies this entry */
-    event->buf = 0;
-    DATACRUMBS_EVENT_SUBMIT(event, key.id, event_id);
-  }
+  /* bpf_loop: the verifier checks the body once instead of unrolling CUFILE_BATCH_MAX iterations;
+   * kernel 7.0's verifier rejected the unrolled loop with E2BIG (complexity limit). */
+  bpf_loop(n, batch_emit_cb, &c, 0);
   return 0;
 }
 #else
@@ -188,22 +199,31 @@ int BPF_UPROBE(cuFileWriteAsync_entry, void* fh, void* buf, u64* size_p, u64* fi
 SEC("uretprobe/" CUFILE_LIB ":cuFileWriteAsync")
 int BPF_URETPROBE(cuFileWriteAsync_exit) { return cufile_exit(ctx, CUFILE_EVENT_ID_START + 12); }
 
+struct batch_sum_ctx_t {
+  void* iocbp;
+  u64 total;
+  u64 off0;
+};
+static long batch_sum_cb(u32 i, void* data) {
+  struct batch_sum_ctx_t* s = data;
+  u64 sz = 0;
+  char* p = (char*)s->iocbp + (u64)i * CUFILE_IOPARAMS_STRIDE;
+  bpf_probe_read_user(&sz, sizeof(sz), p + CUFILE_IOPARAMS_OFF_SIZE);
+  s->total += sz;
+  if (i == 0) bpf_probe_read_user(&s->off0, sizeof(s->off0), p + CUFILE_IOPARAMS_OFF_FILEOFFSET);
+  return 0;
+}
+
 /* cuFileBatchIOSubmit(batch, nr, CUfileIOParams_t* iocbp, flags): walk the array, sum per-op sizes,
  * record nr as count and the total requested bytes as size. */
 SEC("uprobe/" CUFILE_LIB ":cuFileBatchIOSubmit")
 int BPF_UPROBE(cuFileBatchIOSubmit_entry, void* batch, unsigned int nr, void* iocbp,
                unsigned int flags) {
-  u64 total = 0, off0 = 0;
+  struct batch_sum_ctx_t s = {.iocbp = iocbp};
   unsigned int n = nr;
   if (n > CUFILE_BATCH_MAX) n = CUFILE_BATCH_MAX;
-  for (unsigned int i = 0; i < n; i++) {
-    u64 sz = 0;
-    char* p = (char*)iocbp + (u64)i * CUFILE_IOPARAMS_STRIDE;
-    bpf_probe_read_user(&sz, sizeof(sz), p + CUFILE_IOPARAMS_OFF_SIZE);
-    total += sz;
-    if (i == 0) bpf_probe_read_user(&off0, sizeof(off0), p + CUFILE_IOPARAMS_OFF_FILEOFFSET);
-  }
-  cufile_entry(ctx, CUFILE_EVENT_ID_START + 3, total, off0, nr, 1, 0); /* batch-level: corr_id + aggregate */
+  bpf_loop(n, batch_sum_cb, &s, 0);
+  cufile_entry(ctx, CUFILE_EVENT_ID_START + 3, s.total, s.off0, nr, 1, 0); /* batch-level: corr_id + aggregate */
   return batch_emit(ctx, iocbp, nr);                                  /* per-entry OP records for address */
 }
 SEC("uretprobe/" CUFILE_LIB ":cuFileBatchIOSubmit")
@@ -216,6 +236,30 @@ int BPF_URETPROBE(cuFileBatchIOSubmit_exit) { return cufile_exit(ctx, CUFILE_EVE
  * from the address candidate set, so a later command over the same byte range is not ambiguous. */
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1) && defined(DATACRUMBS_MODE) && \
     (DATACRUMBS_MODE == 1)
+struct batch_done_ctx_t {
+  void* ev;
+  u64 now;
+  u64 id;
+};
+static long batch_done_cb(u32 i, void* data) {
+  struct batch_done_ctx_t* c = data;
+  u64 event_id = CUFILE_EVENT_ID_START + 9;   /* 'batchdone' */
+  u64 ck = 0;
+  char* q = (char*)c->ev + (u64)i * CUFILE_IOEVENTS_STRIDE;
+  bpf_probe_read_user(&ck, sizeof(ck), q + CUFILE_IOEVENTS_OFF_COOKIE);
+  if (!ck) return 0;
+  struct cufile_event_t* event;
+  DATACRUMBS_RB_RESERVE(output, struct cufile_event_t, event);
+  event->type = 4;
+  event->id = c->id;
+  event->event_id = event_id;
+  event->ts = c->now; event->dur = 0;
+  event->corr_id = 0;
+  event->size = 0; event->offset = 0; event->count = ck;   /* cookie of the entry that completed */
+  event->buf = 0;
+  DATACRUMBS_EVENT_SUBMIT(event, c->id, event_id);
+  return 0;
+}
 static inline __attribute__((always_inline)) int batch_done(struct pt_regs* ctx, void* ev,
                                                             unsigned int nr) {
   u64 event_id = CUFILE_EVENT_ID_START + 9;   /* 'batchdone' (index 9 in probes.json) */
@@ -223,25 +267,10 @@ static inline __attribute__((always_inline)) int batch_done(struct pt_regs* ctx,
   key.event_id = CUFILE_EVENT_ID_START + 3;   /* same context the batch submit registered under */
   u64 start_ts;
   if (!need_tracing(&key, &start_ts)) return 0;
-  u64 now = bpf_ktime_get_ns();
+  struct batch_done_ctx_t c = {.ev = ev, .now = bpf_ktime_get_ns(), .id = key.id};
   unsigned int n = nr;
   if (n > CUFILE_BATCH_MAX) n = CUFILE_BATCH_MAX;
-  for (unsigned int i = 0; i < n; i++) {
-    u64 ck = 0;
-    char* q = (char*)ev + (u64)i * CUFILE_IOEVENTS_STRIDE;
-    bpf_probe_read_user(&ck, sizeof(ck), q + CUFILE_IOEVENTS_OFF_COOKIE);
-    if (!ck) continue;
-    struct cufile_event_t* event;
-    DATACRUMBS_RB_RESERVE(output, struct cufile_event_t, event);
-    event->type = 4;
-    event->id = key.id;
-    event->event_id = event_id;
-    event->ts = now; event->dur = 0;
-    event->corr_id = 0;
-    event->size = 0; event->offset = 0; event->count = ck;   /* cookie of the entry that completed */
-    event->buf = 0;
-    DATACRUMBS_EVENT_SUBMIT(event, key.id, event_id);
-  }
+  bpf_loop(n, batch_done_cb, &c, 0);
   return 0;
 }
 #else

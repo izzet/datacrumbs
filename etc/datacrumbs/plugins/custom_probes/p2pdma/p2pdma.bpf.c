@@ -33,6 +33,16 @@ static inline __attribute__((always_inline)) int p2pdma_point(struct pt_regs* ct
 }
 #endif
 
+#ifdef GDSIGHT_P2PDMA_DMA_ITER
+/* Kernels 6.17+ map block I/O with the DMA iterator API and have no pci_p2pdma_map_segment; there
+ * __pci_p2pdma_update_state runs once per request whose pages are P2P (GPU BAR) memory (verified on
+ * 7.0.0-1025-nvidia: 1024 calls for a 1 GiB GPU-direct gdsio read in 1 MiB requests, 0 when
+ * host-staged). Selected at build time (p2pdma_dmaiter.bpf.c) because libbpf fails the whole
+ * skeleton when a kprobe target does not exist. */
+SEC("kprobe/__pci_p2pdma_update_state")
+int BPF_KPROBE(pci_p2pdma_update_state_k) { return p2pdma_point(ctx, P2PDMA_EVENT_ID_START + 0); }
+#else
 /* TRUE P2P: one call per scatter-gather segment mapped to P2P (GPU BAR) memory. */
 SEC("kprobe/pci_p2pdma_map_segment")
 int BPF_KPROBE(pci_p2pdma_map_segment_k) { return p2pdma_point(ctx, P2PDMA_EVENT_ID_START + 0); }
+#endif
