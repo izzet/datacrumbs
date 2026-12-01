@@ -23,7 +23,9 @@
             "readv",
             "writev",
             "open",
-            "openat2"
+            "openat2",
+            "fread",
+            "fwrite"
         ]
     }
 ]
